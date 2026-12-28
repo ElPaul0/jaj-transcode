@@ -8,16 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from app.config import get_settings
-from app.scanner import _probe_one
+from app.scanner import _probe_one, repaired_output_path
 
 MIN_JPEG_BYTES = 800
 MIN_FRAMES = 2
 DEFAULT_FPS = 15
 READ_CHUNK = 1024 * 1024
-
-
-def repaired_output_path(source: Path) -> Path:
-    return source.parent / f"{source.stem}.repaired.mp4"
 
 
 def classify_file(path: Path) -> dict[str, Any]:
@@ -105,6 +101,114 @@ def delete_empty_files(paths: list[Path]) -> list[dict[str, Any]]:
             rec["message"] = str(e)
         out.append(rec)
     return out
+
+
+def _has_valid_repair(path: Path) -> tuple[bool, str]:
+    dest = repaired_output_path(path)
+    if not dest.is_file():
+        return False, "aucune reconstruction valide à côté"
+    return _output_has_video(dest)
+
+
+def delete_reconstructed_originals(paths: list[Path]) -> list[dict[str, Any]]:
+    """Supprime l'original uniquement si un .repaired.mp4 lisible existe."""
+    out: list[dict[str, Any]] = []
+    for path in paths:
+        rec: dict[str, Any] = {
+            "path": str(path),
+            "ok": False,
+            "deleted": False,
+            "output": str(repaired_output_path(path)),
+            "message": "",
+        }
+        try:
+            if path.name.endswith(".repaired.mp4"):
+                rec["message"] = "Fichier de reconstruction — conservé"
+                out.append(rec)
+                continue
+            if not path.is_file():
+                rec["ok"] = True
+                rec["message"] = "Original déjà absent"
+                out.append(rec)
+                continue
+            ok, why = _has_valid_repair(path)
+            if not ok:
+                rec["message"] = f"Reconstruction absente ou illisible ({why}) — original conservé"
+                out.append(rec)
+                continue
+            path.unlink()
+            rec["ok"] = True
+            rec["deleted"] = True
+            rec["message"] = f"Original supprimé — reste {repaired_output_path(path).name}"
+        except OSError as e:
+            rec["message"] = str(e)
+        out.append(rec)
+    return out
+
+
+def delete_unrecoverable_files(paths: list[Path]) -> list[dict[str, Any]]:
+    """Supprime des sources non vides dont la reconstruction a échoué."""
+    out: list[dict[str, Any]] = []
+    for path in paths:
+        rec: dict[str, Any] = {
+            "path": str(path),
+            "ok": False,
+            "deleted": False,
+            "message": "",
+        }
+        try:
+            if path.name.endswith(".repaired.mp4"):
+                rec["message"] = "Fichier de reconstruction — conservé"
+                out.append(rec)
+                continue
+            if not path.is_file():
+                rec["message"] = "Fichier introuvable"
+                out.append(rec)
+                continue
+            if path.stat().st_size == 0:
+                rec["message"] = "Fichier vide — utiliser la suppression des fichiers vides"
+                out.append(rec)
+                continue
+            ok_repair, _why = _has_valid_repair(path)
+            if ok_repair:
+                rec["message"] = "Une reconstruction valide existe — original à supprimer via cette action"
+                out.append(rec)
+                continue
+            info = classify_file(path)
+            if info["kind"] == "readable":
+                rec["message"] = "Fichier lisible — conservé"
+                out.append(rec)
+                continue
+            if info["kind"] != "reconstruct":
+                rec["message"] = "Fichier non éligible — conservé"
+                out.append(rec)
+                continue
+            path.unlink()
+            rec["ok"] = True
+            rec["deleted"] = True
+            rec["message"] = "Fichier non reconstruit supprimé définitivement"
+        except OSError as e:
+            rec["message"] = str(e)
+        out.append(rec)
+    return out
+
+
+def _drop_original_after_repair(path: Path, dest: Path, rec: dict[str, Any]) -> None:
+    ok, why = _output_has_video(dest)
+    if not ok:
+        rec["ok"] = False
+        rec["original_deleted"] = False
+        rec["message"] = f"Sortie de reconstruction invalide ({why}) — original conservé"
+        return
+    try:
+        path.unlink()
+        rec["original_deleted"] = True
+        rec["message"] = rec["message"].replace("original conservé", "original supprimé")
+        if "original supprimé" not in rec["message"]:
+            rec["message"] += " — original supprimé"
+    except OSError as e:
+        rec["original_deleted"] = False
+        rec["message"] += f" — original conservé ({e})"
 
 
 def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -338,7 +442,7 @@ def _salvage_with_ffmpeg(source: Path, dest: Path) -> tuple[bool, str]:
 
 
 def reconstruct_file(path: Path, fps: int = DEFAULT_FPS) -> dict[str, Any]:
-    """Tente de reconstruire un fichier non vide. L'original n'est jamais supprimé."""
+    """Tente de reconstruire un fichier non vide. En cas de succès, l'original est supprimé."""
     fps = max(1, min(int(fps or DEFAULT_FPS), 60))
     rec: dict[str, Any] = {
         "path": str(path),
@@ -348,6 +452,7 @@ def reconstruct_file(path: Path, fps: int = DEFAULT_FPS) -> dict[str, Any]:
         "frames": 0,
         "width": 0,
         "height": 0,
+        "original_deleted": False,
         "message": "",
     }
     if not path.is_file():
@@ -386,8 +491,9 @@ def reconstruct_file(path: Path, fps: int = DEFAULT_FPS) -> dict[str, Any]:
             rec["output"] = str(dest)
             rec["message"] = (
                 f"{len(frames)} image(s) {frames[0][0]}×{frames[0][1]} récupérée(s), "
-                f"cadence supposée {fps} i/s — original conservé, résultat : {dest.name}"
+                f"cadence supposée {fps} i/s — résultat : {dest.name}"
             )
+            _drop_original_after_repair(path, dest, rec)
             return rec
         rec["message"] = f"Images trouvées mais encodage impossible : {why}"
 
@@ -396,9 +502,8 @@ def reconstruct_file(path: Path, fps: int = DEFAULT_FPS) -> dict[str, Any]:
         rec["ok"] = True
         rec["method"] = "ffmpeg_salvage"
         rec["output"] = str(dest)
-        rec["message"] = (
-            f"Relecture FFmpeg réussie — original conservé, résultat : {dest.name}"
-        )
+        rec["message"] = f"Relecture FFmpeg réussie — résultat : {dest.name}"
+        _drop_original_after_repair(path, dest, rec)
         return rec
 
     reason = why or info.get("probe_error") or "aucune image exploitable"

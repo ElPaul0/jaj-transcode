@@ -37,7 +37,13 @@ from app.organize import (
     get_organize_job,
     start_organize_scan,
 )
-from app.repair import delete_empty_files, inspect_paths, reconstruct_files
+from app.repair import (
+    delete_empty_files,
+    delete_reconstructed_originals,
+    delete_unrecoverable_files,
+    inspect_paths,
+    reconstruct_files,
+)
 from app.scanner import entry_to_dict, scan_videos
 from app import session as app_session
 
@@ -117,6 +123,12 @@ class RepairReconstructRequest(BaseModel):
     work_dir: str | None = None
     files: list[str] = Field(default_factory=list)
     fps: int = Field(default=15, ge=1, le=60)
+
+
+class RepairDeleteConfirmedRequest(BaseModel):
+    work_dir: str | None = None
+    files: list[str] = Field(default_factory=list)
+    confirm: bool = False
 
 
 def _resolve_allowed(path_str: str, work_dir: str | None = None) -> Path:
@@ -501,19 +513,67 @@ def repair_delete_empty(body: RepairDeleteEmptyRequest):
     }
 
 
+def _delete_confirmed(
+    body: RepairDeleteConfirmedRequest,
+    deleter,
+    empty_detail: str,
+) -> dict:
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation requise pour la suppression définitive",
+        )
+    if not body.files:
+        raise HTTPException(status_code=400, detail=empty_detail)
+    settings = get_settings()
+    root = body.work_dir or settings.work_dir
+    paths = [_resolve_allowed(p, root) for p in body.files]
+    results = deleter(paths)
+    deleted = [r["path"] for r in results if r.get("deleted")]
+    if deleted:
+        app_session.drop_paths_from_scan(deleted)
+    return {
+        "results": results,
+        "deleted": len(deleted),
+        "revision": app_session.revision(),
+        "scan": app_session.get_last_scan(),
+    }
+
+
+@app.post("/api/repair/delete-unrecoverable")
+def repair_delete_unrecoverable(body: RepairDeleteConfirmedRequest):
+    """Supprime définitivement des fichiers dont la reconstruction a échoué."""
+    return _delete_confirmed(body, delete_unrecoverable_files, "Aucun fichier indiqué")
+
+
+@app.post("/api/repair/delete-originals")
+def repair_delete_originals(body: RepairDeleteConfirmedRequest):
+    """Supprime les originaux dont une reconstruction lisible existe déjà."""
+    return _delete_confirmed(
+        body, delete_reconstructed_originals, "Aucun original indiqué"
+    )
+
+
 @app.post("/api/repair/reconstruct")
 def repair_reconstruct(body: RepairReconstructRequest):
-    """Tente de reconstruire des fichiers non vides. Les originaux sont conservés."""
+    """Reconstruit des fichiers non vides et supprime l'original en cas de succès."""
     if not body.files:
         raise HTTPException(status_code=400, detail="Aucun fichier indiqué")
     settings = get_settings()
     root = body.work_dir or settings.work_dir
     paths = [_resolve_allowed(p, root) for p in body.files]
     results = reconstruct_files(paths, fps=body.fps)
+    deleted = [r["path"] for r in results if r.get("original_deleted")]
+    if deleted:
+        app_session.drop_paths_from_scan(deleted)
     return {
         "results": results,
         "ok": sum(1 for r in results if r.get("ok")),
         "failed": sum(1 for r in results if not r.get("ok")),
+        "originals_deleted": len(deleted),
+        "failed_paths": [r["path"] for r in results if not r.get("ok")],
+        "revision": app_session.revision(),
+        "scan": app_session.get_last_scan(),
     }
 
 

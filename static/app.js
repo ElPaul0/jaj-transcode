@@ -41,7 +41,14 @@ const repairNonzeroMeta = document.getElementById("repair-nonzero-meta");
 const repairLog = document.getElementById("repair-log");
 const btnDeleteEmpty = document.getElementById("btn-delete-empty");
 const btnReconstruct = document.getElementById("btn-reconstruct");
+const repairFailed = document.getElementById("repair-failed");
+const repairFailedMeta = document.getElementById("repair-failed-meta");
+const btnDeleteFailed = document.getElementById("btn-delete-failed");
+const repairOriginals = document.getElementById("repair-originals");
+const repairOriginalsMeta = document.getElementById("repair-originals-meta");
+const btnDeleteOriginals = document.getElementById("btn-delete-originals");
 let repairBusy = false;
+let lastFailedRepairPaths = [];
 
 let allFiles = [];
 let files = [];
@@ -483,18 +490,22 @@ function renderFiles(list) {
     const codecBits = [f.video_codec, f.audio_codec].filter(Boolean).join(" + ");
     const badgeCls = f.action === "remux" ? "badge-remux" : "badge-encode";
     const isEmpty = Number(f.size) === 0;
+    const repairedReady = !!f.repaired_exists && Number(f.size) > 0;
     const needsRepair =
+      !repairedReady &&
       Number(f.size) > 0 &&
       (!!(f.probe_error || "").trim() || !(Number(f.duration) > 0));
     const extraBadge = isEmpty
       ? ' <span class="badge-empty">0 octet</span>'
-      : needsRepair
-        ? ' <span class="badge-repair">à reconstruire</span>'
-        : "";
+      : repairedReady
+        ? ' <span class="badge-repair">reconstruit</span>'
+        : needsRepair
+          ? ' <span class="badge-repair">à reconstruire</span>'
+          : "";
     info.innerHTML = `<div class="name">${escapeHtml(f.name)} <span class="action-badge ${badgeCls}">${escapeHtml(f.action_label || f.action || "")}</span>${extraBadge}</div>
       <div class="path">${escapeHtml(f.path)}</div>
       <div class="path">${formatSize(f.size)} · ${escapeHtml(fileExt(f.name) || "?")}${codecBits ? " · " + escapeHtml(codecBits) : ""}${when ? " · " + escapeHtml(when) : ""}${f.pending_tmp ? " · temp .jajtmp présent" : ""}${f.probe_error ? " · " + escapeHtml(f.probe_error) : ""}</div>`;
-    if (isEmpty || needsRepair) {
+    if (isEmpty || needsRepair || repairedReady) {
       const actions = document.createElement("div");
       actions.className = "file-repair-actions";
       if (isEmpty) {
@@ -507,6 +518,16 @@ function renderFiles(list) {
           deleteEmptyPaths([f.path]);
         });
         actions.appendChild(delBtn);
+      } else if (repairedReady) {
+        const delOrig = document.createElement("button");
+        delOrig.type = "button";
+        delOrig.className = "danger";
+        delOrig.textContent = "Supprimer l'original";
+        delOrig.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          deleteReconstructedOriginals([f.path]);
+        });
+        actions.appendChild(delOrig);
       } else {
         const recBtn = document.createElement("button");
         recBtn.type = "button";
@@ -517,6 +538,17 @@ function renderFiles(list) {
           reconstructPaths([f.path]);
         });
         actions.appendChild(recBtn);
+        if (lastFailedRepairPaths.includes(f.path)) {
+          const delFail = document.createElement("button");
+          delFail.type = "button";
+          delFail.className = "danger";
+          delFail.textContent = "Supprimer définitivement";
+          delFail.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            deleteUnrecoverablePaths([f.path]);
+          });
+          actions.appendChild(delFail);
+        }
       }
       info.appendChild(actions);
     }
@@ -629,10 +661,20 @@ function emptyFiles(list) {
 
 function reconstructFiles(list) {
   return (list || allFiles).filter((f) => {
-    if (Number(f.size) <= 0) return false;
+    if (Number(f.size) <= 0 || f.repaired_exists) return false;
     if ((f.probe_error || "").trim()) return true;
     return !(Number(f.duration) > 0);
   });
+}
+
+function repairedOriginalFiles(list) {
+  return (list || allFiles).filter((f) => !!f.repaired_exists && Number(f.size) > 0);
+}
+
+function failedRepairFiles() {
+  const keep = new Set((allFiles || []).map((f) => f.path));
+  lastFailedRepairPaths = lastFailedRepairPaths.filter((p) => keep.has(p));
+  return lastFailedRepairPaths.slice();
 }
 
 function setRepairLog(text) {
@@ -650,10 +692,15 @@ function updateRepairBar() {
   if (!repairBar) return;
   const empties = emptyFiles(allFiles);
   const broken = reconstructFiles(allFiles);
-  const show = empties.length > 0 || broken.length > 0;
+  const failed = failedRepairFiles();
+  const originals = repairedOriginalFiles(allFiles);
+  const show =
+    empties.length > 0 || broken.length > 0 || failed.length > 0 || originals.length > 0;
   repairBar.classList.toggle("hidden", !show);
   if (repairEmpty) repairEmpty.classList.toggle("hidden", empties.length === 0);
   if (repairNonzero) repairNonzero.classList.toggle("hidden", broken.length === 0);
+  if (repairFailed) repairFailed.classList.toggle("hidden", failed.length === 0);
+  if (repairOriginals) repairOriginals.classList.toggle("hidden", originals.length === 0);
   if (repairEmptyMeta) {
     repairEmptyMeta.textContent = empties.length
       ? `${empties.length} fichier(s) font 0 octet — suppression définitive proposée, après confirmation.`
@@ -661,11 +708,23 @@ function updateRepairBar() {
   }
   if (repairNonzeroMeta) {
     repairNonzeroMeta.textContent = broken.length
-      ? `${broken.length} fichier(s) non vide(s) illisible(s) — reconstruction possible, originaux conservés.`
+      ? `${broken.length} fichier(s) non vide(s) illisible(s) — reconstruction possible. En cas de succès, l'original sera supprimé.`
+      : "";
+  }
+  if (repairFailedMeta) {
+    repairFailedMeta.textContent = failed.length
+      ? `${failed.length} fichier(s) n'ont pas pu être reconstruits — suppression définitive proposée, après confirmation.`
+      : "";
+  }
+  if (repairOriginalsMeta) {
+    repairOriginalsMeta.textContent = originals.length
+      ? `${originals.length} original(aux) ont déjà un fichier .repaired.mp4 — suppression de l'original proposée.`
       : "";
   }
   if (btnDeleteEmpty) btnDeleteEmpty.disabled = repairBusy || empties.length === 0;
   if (btnReconstruct) btnReconstruct.disabled = repairBusy || broken.length === 0;
+  if (btnDeleteFailed) btnDeleteFailed.disabled = repairBusy || failed.length === 0;
+  if (btnDeleteOriginals) btnDeleteOriginals.disabled = repairBusy || originals.length === 0;
 }
 
 function confirmDeleteEmpty(paths) {
@@ -709,11 +768,81 @@ async function deleteEmptyPaths(paths) {
   }
 }
 
+function confirmNamedDelete(paths, intro) {
+  const names = paths.map((p) => p.split(/[/\\]/).pop());
+  const preview = names.slice(0, 12).join("\n");
+  const more = names.length > 12 ? `\n… et ${names.length - 12} autre(s)` : "";
+  return confirm(`${intro}\nCette action est irréversible.\n\n${preview}${more}`);
+}
+
+async function deleteConfirmed(url, paths, pendingText) {
+  repairBusy = true;
+  updateRepairBar();
+  setRepairLog(pendingText);
+  try {
+    const res = await api(url, {
+      method: "POST",
+      body: JSON.stringify({
+        work_dir: workDirEl.value.trim(),
+        files: paths,
+        confirm: true,
+      }),
+    });
+    const lines = (res.results || []).map(
+      (r) => `${(r.path || "").split(/[/\\]/).pop()}: ${r.message || ""}`
+    );
+    setRepairLog(`${res.deleted || 0} fichier(s) supprimé(s).\n` + lines.join("\n"));
+    if (res.revision != null) sessionRevision = res.revision;
+    btnScan.click();
+  } catch (e) {
+    setRepairLog(`Suppression: ${e.message}`);
+    alert(`Suppression: ${e.message}`);
+  } finally {
+    repairBusy = false;
+    updateRepairBar();
+  }
+}
+
+async function deleteUnrecoverablePaths(paths) {
+  if (!paths.length) return;
+  if (
+    !confirmNamedDelete(
+      paths,
+      `La reconstruction a échoué pour ${paths.length} fichier(s). Supprimer définitivement ces fichiers ?`
+    )
+  ) {
+    return;
+  }
+  lastFailedRepairPaths = lastFailedRepairPaths.filter((p) => !paths.includes(p));
+  await deleteConfirmed(
+    "/api/repair/delete-unrecoverable",
+    paths,
+    "Suppression des fichiers non reconstruits…"
+  );
+}
+
+async function deleteReconstructedOriginals(paths) {
+  if (!paths.length) return;
+  if (
+    !confirmNamedDelete(
+      paths,
+      `Supprimer ${paths.length} original(aux) déjà reconstruit(s) ? Le fichier .repaired.mp4 sera conservé.`
+    )
+  ) {
+    return;
+  }
+  await deleteConfirmed(
+    "/api/repair/delete-originals",
+    paths,
+    "Suppression des originaux reconstruits…"
+  );
+}
+
 async function reconstructPaths(paths) {
   if (!paths.length) return;
   if (
     !confirm(
-      `Tenter la reconstruction de ${paths.length} fichier(s) non vide(s) ?\nLes originaux seront conservés. Un fichier .repaired.mp4 sera écrit à côté en cas de succès.`
+      `Tenter la reconstruction de ${paths.length} fichier(s) non vide(s) ?\nEn cas de succès, l'original sera supprimé et seul le .repaired.mp4 sera conservé.\nEn cas d'échec, la suppression définitive sera proposée.`
     )
   ) {
     return;
@@ -721,6 +850,7 @@ async function reconstructPaths(paths) {
   repairBusy = true;
   updateRepairBar();
   setRepairLog("Reconstruction en cours…");
+  let failedPaths = [];
   try {
     const res = await api("/api/repair/reconstruct", {
       method: "POST",
@@ -735,14 +865,23 @@ async function reconstructPaths(paths) {
       return `${name}: ${r.ok ? "OK — " : "échec — "}${r.message || ""}`;
     });
     setRepairLog(
-      `${res.ok || 0} réussi(s), ${res.failed || 0} échec(s).\n` + lines.join("\n")
+      `${res.ok || 0} réussi(s), ${res.failed || 0} échec(s), ${res.originals_deleted || 0} original(aux) supprimé(s).\n` +
+        lines.join("\n")
     );
+    failedPaths = res.failed_paths || [];
+    lastFailedRepairPaths = Array.from(new Set([...lastFailedRepairPaths, ...failedPaths]));
+    if (res.revision != null) sessionRevision = res.revision;
   } catch (e) {
     setRepairLog(`Reconstruction: ${e.message}`);
     alert(`Reconstruction: ${e.message}`);
   } finally {
     repairBusy = false;
     updateRepairBar();
+  }
+  if (failedPaths.length) {
+    await deleteUnrecoverablePaths(failedPaths);
+  } else {
+    btnScan.click();
   }
 }
 
@@ -1095,7 +1234,7 @@ function renderRecap(batch) {
     const srcFile = allFiles.find((f) => f.path === j.source);
     const failed = j.state === "error" || j.state === "cancelled";
     const emptyFail = failed && srcFile && Number(srcFile.size) === 0;
-    const repairFail = failed && srcFile && Number(srcFile.size) > 0;
+    const repairFail = failed && srcFile && Number(srcFile.size) > 0 && !srcFile.repaired_exists;
     tr.innerHTML = `
       <td>${escapeHtml(name)}</td>
       <td class="${stateCls}">${escapeHtml(phase)}${j.error ? "<br>" + escapeHtml(j.error.slice(0, 120)) : ""}</td>
@@ -1369,6 +1508,16 @@ if (btnDeleteEmpty) {
 if (btnReconstruct) {
   btnReconstruct.addEventListener("click", () => {
     reconstructPaths(reconstructFiles(allFiles).map((f) => f.path));
+  });
+}
+if (btnDeleteFailed) {
+  btnDeleteFailed.addEventListener("click", () => {
+    deleteUnrecoverablePaths(failedRepairFiles());
+  });
+}
+if (btnDeleteOriginals) {
+  btnDeleteOriginals.addEventListener("click", () => {
+    deleteReconstructedOriginals(repairedOriginalFiles(allFiles).map((f) => f.path));
   });
 }
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>jaj-transcode</title>
-  <link rel="stylesheet" href="/static/style.css?v=repair1">
+  <link rel="stylesheet" href="/static/style.css?v=repair2">
 </head>
 <body>
   <header>
@@ -53,6 +53,16 @@
         <span class="repair-title">Reconstruction</span>
         <span class="meta" id="repair-nonzero-meta"></span>
         <button type="button" id="btn-reconstruct" class="primary">Tenter la reconstruction</button>
+      </div>
+      <div class="repair-block hidden" id="repair-failed">
+        <span class="repair-title">Reconstruction impossible</span>
+        <span class="meta" id="repair-failed-meta"></span>
+        <button type="button" id="btn-delete-failed" class="danger">Supprimer définitivement les fichiers non reconstruits</button>
+      </div>
+      <div class="repair-block hidden" id="repair-originals">
+        <span class="repair-title">Originaux reconstruits</span>
+        <span class="meta" id="repair-originals-meta"></span>
+        <button type="button" id="btn-delete-originals" class="danger">Supprimer les originaux reconstruits</button>
       </div>
       <pre class="repair-log hidden" id="repair-log"></pre>
     </div>
@@ -157,6 +167,6 @@
     </div>
   </main>
 
-  <script src="/static/app.js?v=repair1"></script>
+  <script src="/static/app.js?v=repair2"></script>
 </body>
 </html>

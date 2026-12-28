@@ -22,7 +22,7 @@ Repo: [github.com/ElPaul0/jaj-transcode](https://github.com/ElPaul0/jaj-transcod
 - Cancel / stop-all, progress + FFmpeg log
 - Safe finalize: keep `.mp4` and delete originals, or undo encoded files
 - Empty files (0 bytes): propose confirmed permanent deletion
-- Unreadable non-empty files: reconstruction mode (MJPEG carve or FFmpeg salvage), originals kept, result written as `name.repaired.mp4`
+- Unreadable non-empty files: reconstruction mode (MJPEG carve or FFmpeg salvage); a successful repair writes `name.repaired.mp4` and deletes the original; a failed repair proposes confirmed permanent deletion
 - Disk-space savings counter after replacements
 
 ### jaj-organize (`/organize/`)
@@ -117,7 +117,7 @@ journalctl -u jaj-transcode -f
 4. Play the `.mp4` files to verify
 5. Either **Remplacer les originaux** or **Annuler** (remove encoded `.mp4`)
 
-If a scan finds **0-byte** files, the UI proposes permanent deletion after confirmation. If a file is **not empty** but unreadable, **Tenter la reconstruction** tries to recover frames or salvage the stream. The original stays in place; a successful repair writes `name.repaired.mp4` beside it.
+If a scan finds **0-byte** files, the UI proposes permanent deletion after confirmation. If a file is **not empty** but unreadable, **Tenter la reconstruction** tries to recover frames or salvage the stream. A successful repair writes `name.repaired.mp4` and deletes the original. If reconstruction fails, the UI proposes permanent deletion of those files after confirmation.
 
 With stabilisation: pass 1 = CPU `vidstabdetect`, pass 2 = NVENC encode (+ optional denoise).
 

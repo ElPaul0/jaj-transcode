@@ -36,6 +36,7 @@ class VideoEntry:
     action: str = "encode"
     action_label: str = "À encoder"
     probe_error: str = ""
+    repaired_exists: bool = False
 
 
 def temp_output_path(source: Path) -> Path:
@@ -44,6 +45,10 @@ def temp_output_path(source: Path) -> Path:
 
 def final_output_path(source: Path) -> Path:
     return source.parent / f"{source.stem}.mp4"
+
+
+def repaired_output_path(source: Path) -> Path:
+    return source.parent / f"{source.stem}.repaired.mp4"
 
 
 def needs_list(path: Path, extensions: set[str]) -> bool:
@@ -201,6 +206,7 @@ def scan_videos(root: str | None = None) -> list[VideoEntry]:
             except OSError:
                 continue
             tmp = temp_output_path(p)
+            repaired = repaired_output_path(p)
             entries.append(
                 VideoEntry(
                     path=str(p.resolve()),
@@ -208,6 +214,7 @@ def scan_videos(root: str | None = None) -> list[VideoEntry]:
                     size=st.st_size,
                     mtime=st.st_mtime,
                     pending_tmp=tmp.is_file(),
+                    repaired_exists=repaired.is_file() and repaired.stat().st_size > 1024,
                 )
             )
 

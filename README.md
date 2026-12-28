@@ -21,6 +21,8 @@ Repo: [github.com/ElPaul0/jaj-transcode](https://github.com/ElPaul0/jaj-transcod
 - Configurable concurrent NVENC / remux jobs
 - Cancel / stop-all, progress + FFmpeg log
 - Safe finalize: keep `.mp4` and delete originals, or undo encoded files
+- Empty files (0 bytes): propose confirmed permanent deletion
+- Unreadable non-empty files: reconstruction mode (MJPEG carve or FFmpeg salvage), originals kept, result written as `name.repaired.mp4`
 - Disk-space savings counter after replacements
 
 ### jaj-organize (`/organize/`)
@@ -115,6 +117,8 @@ journalctl -u jaj-transcode -f
 4. Play the `.mp4` files to verify
 5. Either **Remplacer les originaux** or **Annuler** (remove encoded `.mp4`)
 
+If a scan finds **0-byte** files, the UI proposes permanent deletion after confirmation. If a file is **not empty** but unreadable, **Tenter la reconstruction** tries to recover frames or salvage the stream. The original stays in place; a successful repair writes `name.repaired.mp4` beside it.
+
 With stabilisation: pass 1 = CPU `vidstabdetect`, pass 2 = NVENC encode (+ optional denoise).
 
 ### Organize (duplicates)
@@ -129,7 +133,7 @@ Duplicate matching uses **name + size** (fast on NAS). It is not a content hash:
 ## Project layout
 
 ```
-app/                 FastAPI (scanner, encoder, session, organize)
+app/                 FastAPI (scanner, encoder, session, organize, repair)
 static/              Encode UI
 static/organize/     jaj-organize UI
 deploy/              FFmpeg install helpers + systemd unit

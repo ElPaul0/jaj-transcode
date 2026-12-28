@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>jaj-transcode</title>
-  <link rel="stylesheet" href="/static/style.css?v=org2">
+  <link rel="stylesheet" href="/static/style.css?v=repair1">
 </head>
 <body>
   <header>
@@ -43,6 +43,19 @@
 
   <main>
     <p class="meta" id="scan-meta">Choisissez un répertoire et lancez l'analyse.</p>
+    <div class="repair-bar hidden" id="repair-bar">
+      <div class="repair-block hidden" id="repair-empty">
+        <span class="repair-title">Fichiers vides</span>
+        <span class="meta" id="repair-empty-meta"></span>
+        <button type="button" id="btn-delete-empty" class="danger">Supprimer définitivement les fichiers vides</button>
+      </div>
+      <div class="repair-block hidden" id="repair-nonzero">
+        <span class="repair-title">Reconstruction</span>
+        <span class="meta" id="repair-nonzero-meta"></span>
+        <button type="button" id="btn-reconstruct" class="primary">Tenter la reconstruction</button>
+      </div>
+      <pre class="repair-log hidden" id="repair-log"></pre>
+    </div>
     <div class="filter-bar hidden" id="filter-bar">
       <label>
         Recherche
@@ -144,6 +157,6 @@
     </div>
   </main>
 
-  <script src="/static/app.js?v=org2"></script>
+  <script src="/static/app.js?v=repair1"></script>
 </body>
 </html>

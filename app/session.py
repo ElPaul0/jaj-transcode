@@ -60,6 +60,29 @@ def set_last_scan(payload: dict[str, Any]) -> None:
         _save_unlocked(force=True)
 
 
+def drop_paths_from_scan(paths: list[str]) -> None:
+    """Retire des chemins du dernier scan (après suppression de fichiers vides)."""
+    global _last_scan, _row_state
+    gone = {str(p) for p in paths}
+    if not gone:
+        return
+    with _lock:
+        if _last_scan:
+            files = [f for f in (_last_scan.get("files") or []) if f.get("path") not in gone]
+            remux_n = sum(1 for f in files if f.get("action") == "remux")
+            encode_n = sum(1 for f in files if f.get("action") == "encode")
+            _last_scan = {
+                **_last_scan,
+                "files": files,
+                "count": len(files),
+                "remux_count": remux_n,
+                "encode_count": encode_n,
+            }
+        _row_state = {k: v for k, v in _row_state.items() if k not in gone}
+        _bump()
+        _save_unlocked(force=True)
+
+
 def get_row_state() -> dict[str, dict[str, Any]]:
     with _lock:
         return {k: dict(v) for k, v in _row_state.items()}

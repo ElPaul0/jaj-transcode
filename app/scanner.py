@@ -171,6 +171,11 @@ def enrich_entry(entry: VideoEntry) -> VideoEntry:
 
     entry.video_codec = vcodec
     entry.audio_codec = acodec
+    if entry.size > 0 and (not vcodec or entry.duration <= 0):
+        entry.probe_error = entry.probe_error or "durée nulle ou aucune image exploitable"
+        entry.action = "encode"
+        entry.action_label = "À encoder (fichier illisible)"
+        return entry
     action, label = classify_action(path, vcodec, acodec)
     entry.action = action
     entry.action_label = label

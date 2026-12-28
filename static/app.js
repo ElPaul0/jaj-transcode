@@ -33,6 +33,15 @@ const btnBulkDenoiseOn = document.getElementById("btn-bulk-denoise-on");
 const btnBulkDenoiseOff = document.getElementById("btn-bulk-denoise-off");
 const btnBulkStabOn = document.getElementById("btn-bulk-stab-on");
 const btnBulkStabOff = document.getElementById("btn-bulk-stab-off");
+const repairBar = document.getElementById("repair-bar");
+const repairEmpty = document.getElementById("repair-empty");
+const repairEmptyMeta = document.getElementById("repair-empty-meta");
+const repairNonzero = document.getElementById("repair-nonzero");
+const repairNonzeroMeta = document.getElementById("repair-nonzero-meta");
+const repairLog = document.getElementById("repair-log");
+const btnDeleteEmpty = document.getElementById("btn-delete-empty");
+const btnReconstruct = document.getElementById("btn-reconstruct");
+let repairBusy = false;
 
 let allFiles = [];
 let files = [];
@@ -473,9 +482,44 @@ function renderFiles(list) {
     const when = f.mtime ? new Date(f.mtime * 1000).toLocaleString() : "";
     const codecBits = [f.video_codec, f.audio_codec].filter(Boolean).join(" + ");
     const badgeCls = f.action === "remux" ? "badge-remux" : "badge-encode";
-    info.innerHTML = `<div class="name">${escapeHtml(f.name)} <span class="action-badge ${badgeCls}">${escapeHtml(f.action_label || f.action || "")}</span></div>
+    const isEmpty = Number(f.size) === 0;
+    const needsRepair =
+      Number(f.size) > 0 &&
+      (!!(f.probe_error || "").trim() || !(Number(f.duration) > 0));
+    const extraBadge = isEmpty
+      ? ' <span class="badge-empty">0 octet</span>'
+      : needsRepair
+        ? ' <span class="badge-repair">à reconstruire</span>'
+        : "";
+    info.innerHTML = `<div class="name">${escapeHtml(f.name)} <span class="action-badge ${badgeCls}">${escapeHtml(f.action_label || f.action || "")}</span>${extraBadge}</div>
       <div class="path">${escapeHtml(f.path)}</div>
-      <div class="path">${formatSize(f.size)} · ${escapeHtml(fileExt(f.name) || "?")}${codecBits ? " · " + escapeHtml(codecBits) : ""}${when ? " · " + escapeHtml(when) : ""}${f.pending_tmp ? " · temp .jajtmp présent" : ""}</div>`;
+      <div class="path">${formatSize(f.size)} · ${escapeHtml(fileExt(f.name) || "?")}${codecBits ? " · " + escapeHtml(codecBits) : ""}${when ? " · " + escapeHtml(when) : ""}${f.pending_tmp ? " · temp .jajtmp présent" : ""}${f.probe_error ? " · " + escapeHtml(f.probe_error) : ""}</div>`;
+    if (isEmpty || needsRepair) {
+      const actions = document.createElement("div");
+      actions.className = "file-repair-actions";
+      if (isEmpty) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "danger";
+        delBtn.textContent = "Supprimer définitivement";
+        delBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          deleteEmptyPaths([f.path]);
+        });
+        actions.appendChild(delBtn);
+      } else {
+        const recBtn = document.createElement("button");
+        recBtn.type = "button";
+        recBtn.className = "primary";
+        recBtn.textContent = "Reconstruire";
+        recBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          reconstructPaths([f.path]);
+        });
+        actions.appendChild(recBtn);
+      }
+      info.appendChild(actions);
+    }
 
     const opts = document.createElement("div");
     opts.className = "file-opts";
@@ -573,7 +617,133 @@ function applyStabilizeAvailability(optsRoot) {
 }
 
 function escapeHtml(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function emptyFiles(list) {
+  return (list || allFiles).filter((f) => Number(f.size) === 0);
+}
+
+function reconstructFiles(list) {
+  return (list || allFiles).filter((f) => {
+    if (Number(f.size) <= 0) return false;
+    if ((f.probe_error || "").trim()) return true;
+    return !(Number(f.duration) > 0);
+  });
+}
+
+function setRepairLog(text) {
+  if (!repairLog) return;
+  if (!text) {
+    repairLog.classList.add("hidden");
+    repairLog.textContent = "";
+    return;
+  }
+  repairLog.classList.remove("hidden");
+  repairLog.textContent = text;
+}
+
+function updateRepairBar() {
+  if (!repairBar) return;
+  const empties = emptyFiles(allFiles);
+  const broken = reconstructFiles(allFiles);
+  const show = empties.length > 0 || broken.length > 0;
+  repairBar.classList.toggle("hidden", !show);
+  if (repairEmpty) repairEmpty.classList.toggle("hidden", empties.length === 0);
+  if (repairNonzero) repairNonzero.classList.toggle("hidden", broken.length === 0);
+  if (repairEmptyMeta) {
+    repairEmptyMeta.textContent = empties.length
+      ? `${empties.length} fichier(s) font 0 octet — suppression définitive proposée, après confirmation.`
+      : "";
+  }
+  if (repairNonzeroMeta) {
+    repairNonzeroMeta.textContent = broken.length
+      ? `${broken.length} fichier(s) non vide(s) illisible(s) — reconstruction possible, originaux conservés.`
+      : "";
+  }
+  if (btnDeleteEmpty) btnDeleteEmpty.disabled = repairBusy || empties.length === 0;
+  if (btnReconstruct) btnReconstruct.disabled = repairBusy || broken.length === 0;
+}
+
+function confirmDeleteEmpty(paths) {
+  const names = paths.map((p) => p.split(/[/\\]/).pop());
+  const preview = names.slice(0, 12).join("\n");
+  const more = names.length > 12 ? `\n… et ${names.length - 12} autre(s)` : "";
+  return confirm(
+    `Supprimer définitivement ${paths.length} fichier(s) de 0 octet ?\nCette action est irréversible.\n\n${preview}${more}`
+  );
+}
+
+async function deleteEmptyPaths(paths) {
+  if (!paths.length) return;
+  if (!confirmDeleteEmpty(paths)) return;
+  repairBusy = true;
+  updateRepairBar();
+  setRepairLog("Suppression des fichiers vides…");
+  try {
+    const res = await api("/api/repair/delete-empty", {
+      method: "POST",
+      body: JSON.stringify({
+        work_dir: workDirEl.value.trim(),
+        files: paths,
+        confirm: true,
+      }),
+    });
+    const lines = (res.results || []).map(
+      (r) => `${(r.path || "").split(/[/\\]/).pop()}: ${r.message || ""}`
+    );
+    setRepairLog(
+      `${res.deleted || 0} fichier(s) vide(s) supprimé(s).\n` + lines.join("\n")
+    );
+    if (res.revision != null) sessionRevision = res.revision;
+    btnScan.click();
+  } catch (e) {
+    setRepairLog(`Suppression: ${e.message}`);
+    alert(`Suppression: ${e.message}`);
+  } finally {
+    repairBusy = false;
+    updateRepairBar();
+  }
+}
+
+async function reconstructPaths(paths) {
+  if (!paths.length) return;
+  if (
+    !confirm(
+      `Tenter la reconstruction de ${paths.length} fichier(s) non vide(s) ?\nLes originaux seront conservés. Un fichier .repaired.mp4 sera écrit à côté en cas de succès.`
+    )
+  ) {
+    return;
+  }
+  repairBusy = true;
+  updateRepairBar();
+  setRepairLog("Reconstruction en cours…");
+  try {
+    const res = await api("/api/repair/reconstruct", {
+      method: "POST",
+      body: JSON.stringify({
+        work_dir: workDirEl.value.trim(),
+        files: paths,
+        fps: 15,
+      }),
+    });
+    const lines = (res.results || []).map((r) => {
+      const name = (r.path || "").split(/[/\\]/).pop();
+      return `${name}: ${r.ok ? "OK — " : "échec — "}${r.message || ""}`;
+    });
+    setRepairLog(
+      `${res.ok || 0} réussi(s), ${res.failed || 0} échec(s).\n` + lines.join("\n")
+    );
+  } catch (e) {
+    setRepairLog(`Reconstruction: ${e.message}`);
+    alert(`Reconstruction: ${e.message}`);
+  } finally {
+    repairBusy = false;
+    updateRepairBar();
+  }
 }
 
 async function loadConfig() {
@@ -693,6 +863,7 @@ function applyScanFromSession(scan, rows) {
     filterBar.classList.add("hidden");
     scanMetaEl.textContent = "Choisissez un répertoire et lancez l'analyse.";
     fileListEl.innerHTML = "";
+    updateRepairBar();
     return;
   }
   if (scan.work_dir) workDirEl.value = scan.work_dir;
@@ -725,6 +896,7 @@ function applyScanFromSession(scan, rows) {
   const remuxN = scan.remux_count ?? allFiles.filter((f) => f.action === "remux").length;
   const encN = scan.encode_count ?? allFiles.filter((f) => f.action === "encode").length;
   scanMetaEl.textContent = `${scan.count} fichier(s) dans ${scan.work_dir} — ${encN} à encoder, ${remuxN} remux MP4`;
+  updateRepairBar();
   applyFiltersAndRender();
 }
 
@@ -813,12 +985,14 @@ btnScan.addEventListener("click", async () => {
     const encN = data.encode_count ?? allFiles.filter((f) => f.action === "encode").length;
     scanMetaEl.textContent = `${data.count} fichier(s) dans ${data.work_dir} — ${encN} à encoder, ${remuxN} remux MP4`;
     applyingSession = false;
+    updateRepairBar();
     applyFiltersAndRender();
     await pollSession();
   } catch (e) {
     applyingSession = false;
     scanMetaEl.textContent = `Erreur: ${e.message}`;
     filterBar.classList.add("hidden");
+    updateRepairBar();
   }
 });
 
@@ -918,15 +1092,29 @@ function renderRecap(batch) {
     if (j.speed) bits.push(`${j.speed}x`);
     if (j.frame) bits.push(`f${j.frame}`);
     const canCancel = j.state === "running" || j.state === "queued";
+    const srcFile = allFiles.find((f) => f.path === j.source);
+    const failed = j.state === "error" || j.state === "cancelled";
+    const emptyFail = failed && srcFile && Number(srcFile.size) === 0;
+    const repairFail = failed && srcFile && Number(srcFile.size) > 0;
     tr.innerHTML = `
       <td>${escapeHtml(name)}</td>
       <td class="${stateCls}">${escapeHtml(phase)}${j.error ? "<br>" + escapeHtml(j.error.slice(0, 120)) : ""}</td>
       <td>
         ${escapeHtml(bits.join(" · "))}
         ${canCancel ? `<button type="button" class="btn-cancel-job danger" data-job-id="${escapeHtml(j.id)}">Annuler</button>` : ""}
+        ${emptyFail ? `<button type="button" class="btn-delete-empty-one danger">Supprimer (0 octet)</button>` : ""}
+        ${repairFail ? `<button type="button" class="btn-reconstruct-one primary">Reconstruire</button>` : ""}
       </td>
     `;
     recapBody.appendChild(tr);
+    const delOne = tr.querySelector(".btn-delete-empty-one");
+    if (delOne) {
+      delOne.addEventListener("click", () => deleteEmptyPaths([j.source]));
+    }
+    const recOne = tr.querySelector(".btn-reconstruct-one");
+    if (recOne) {
+      recOne.addEventListener("click", () => reconstructPaths([j.source]));
+    }
     const cancelBtn = tr.querySelector(".btn-cancel-job");
     if (cancelBtn) {
       cancelBtn.addEventListener("click", async () => {
@@ -1172,6 +1360,17 @@ async function finalizeBatch(mode) {
 
 btnDeleteOriginal.addEventListener("click", () => finalizeBatch("delete_original"));
 btnCancelEncode.addEventListener("click", () => finalizeBatch("cancel"));
+
+if (btnDeleteEmpty) {
+  btnDeleteEmpty.addEventListener("click", () => {
+    deleteEmptyPaths(emptyFiles(allFiles).map((f) => f.path));
+  });
+}
+if (btnReconstruct) {
+  btnReconstruct.addEventListener("click", () => {
+    reconstructPaths(reconstructFiles(allFiles).map((f) => f.path));
+  });
+}
 
 btnStopAll.addEventListener("click", async () => {
   if (!confirm("Stopper tous les jobs encode/remux en cours et en file ?")) return;

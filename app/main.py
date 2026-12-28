@@ -37,6 +37,7 @@ from app.organize import (
     get_organize_job,
     start_organize_scan,
 )
+from app.repair import delete_empty_files, inspect_paths, reconstruct_files
 from app.scanner import entry_to_dict, scan_videos
 from app import session as app_session
 
@@ -52,7 +53,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="jaj-transcode", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="jaj-transcode", version="1.2.0", lifespan=lifespan)
 
 
 class ScanRequest(BaseModel):
@@ -99,6 +100,23 @@ class OrganizeDeleteRequest(BaseModel):
     work_dir: str | None = None
     files: list[str] = Field(default_factory=list)
     folders: list[str] = Field(default_factory=list)
+
+
+class RepairPathsRequest(BaseModel):
+    work_dir: str | None = None
+    files: list[str] = Field(default_factory=list)
+
+
+class RepairDeleteEmptyRequest(BaseModel):
+    work_dir: str | None = None
+    files: list[str] = Field(default_factory=list)
+    confirm: bool = False
+
+
+class RepairReconstructRequest(BaseModel):
+    work_dir: str | None = None
+    files: list[str] = Field(default_factory=list)
+    fps: int = Field(default=15, ge=1, le=60)
 
 
 def _resolve_allowed(path_str: str, work_dir: str | None = None) -> Path:
@@ -430,6 +448,72 @@ def replace(body: ReplaceRequest):
         "results": results,
         "run_savings": savings_update.get("run"),
         "savings": savings_update.get("total") or app_session.get_savings(),
+    }
+
+
+def _scan_paths_or_request(files: list[str], work_dir: str) -> list[Path]:
+    if files:
+        return [_resolve_allowed(p, work_dir) for p in files]
+    scan = app_session.get_last_scan() or {}
+    out: list[Path] = []
+    for item in scan.get("files") or []:
+        path = item.get("path") or ""
+        if not path:
+            continue
+        try:
+            out.append(_resolve_allowed(path, work_dir))
+        except HTTPException:
+            continue
+    return out
+
+
+@app.post("/api/repair/inspect")
+def repair_inspect(body: RepairPathsRequest):
+    """Classe les fichiers du scan : vides, lisibles, ou à reconstruire."""
+    settings = get_settings()
+    root = body.work_dir or settings.work_dir
+    paths = _scan_paths_or_request(body.files, root)
+    return inspect_paths(paths)
+
+
+@app.post("/api/repair/delete-empty")
+def repair_delete_empty(body: RepairDeleteEmptyRequest):
+    """Supprime définitivement uniquement les fichiers encore à 0 octet."""
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation requise pour la suppression définitive",
+        )
+    if not body.files:
+        raise HTTPException(status_code=400, detail="Aucun fichier indiqué")
+    settings = get_settings()
+    root = body.work_dir or settings.work_dir
+    paths = [_resolve_allowed(p, root) for p in body.files]
+    results = delete_empty_files(paths)
+    deleted = [r["path"] for r in results if r.get("deleted")]
+    if deleted:
+        app_session.drop_paths_from_scan(deleted)
+    return {
+        "results": results,
+        "deleted": len(deleted),
+        "revision": app_session.revision(),
+        "scan": app_session.get_last_scan(),
+    }
+
+
+@app.post("/api/repair/reconstruct")
+def repair_reconstruct(body: RepairReconstructRequest):
+    """Tente de reconstruire des fichiers non vides. Les originaux sont conservés."""
+    if not body.files:
+        raise HTTPException(status_code=400, detail="Aucun fichier indiqué")
+    settings = get_settings()
+    root = body.work_dir or settings.work_dir
+    paths = [_resolve_allowed(p, root) for p in body.files]
+    results = reconstruct_files(paths, fps=body.fps)
+    return {
+        "results": results,
+        "ok": sum(1 for r in results if r.get("ok")),
+        "failed": sum(1 for r in results if not r.get("ok")),
     }
 
 

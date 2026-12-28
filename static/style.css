@@ -535,3 +535,72 @@ main {
   gap: 0.6rem;
   margin-top: 1rem;
 }
+
+.repair-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 0.75rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.repair-block {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+}
+
+.repair-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.repair-log {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 0.55rem 0.7rem;
+  background: var(--log-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+}
+
+.badge-empty,
+.badge-repair {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.badge-empty {
+  color: #fff;
+  background: var(--err);
+}
+
+.badge-repair {
+  color: #1c2430;
+  background: var(--warn);
+}
+
+.file-repair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.file-repair-actions button {
+  font-size: 0.75rem;
+}
